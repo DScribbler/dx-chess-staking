@@ -1,16 +1,31 @@
-const Database = require('better-sqlite3');
-const bcrypt = require('bcryptjs');
+const initSqlJs = require('sql.js');
+const fs = require('fs');
 const path = require('path');
 
-const db = new Database(path.join(__dirname, '../dx_staking.db'));
+const DB_PATH = path.join(__dirname, '../dx_staking.db');
 
-// Enable foreign keys
-db.pragma('foreign_keys = ON');
+let db = null;
+
+// Initialize database
+const initDatabase = async () => {
+  const SQL = await initSqlJs();
+  
+  // Load existing database or create new one
+  if (fs.existsSync(DB_PATH)) {
+    const buffer = fs.readFileSync(DB_PATH);
+    db = new SQL.Database(buffer);
+  } else {
+    db = new SQL.Database();
+  }
+  
+  createTables();
+  console.log('Database initialized successfully');
+};
 
 // Create tables
 const createTables = () => {
   // Users table
-  db.exec(`
+  db.run(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT UNIQUE NOT NULL,
@@ -34,7 +49,7 @@ const createTables = () => {
   `);
 
   // Matches table
-  db.exec(`
+  db.run(`
     CREATE TABLE IF NOT EXISTS matches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       match_code TEXT UNIQUE NOT NULL,
@@ -62,7 +77,7 @@ const createTables = () => {
   `);
 
   // Transactions table
-  db.exec(`
+  db.run(`
     CREATE TABLE IF NOT EXISTS transactions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
@@ -81,7 +96,7 @@ const createTables = () => {
   `);
 
   // Open challenges table
-  db.exec(`
+  db.run(`
     CREATE TABLE IF NOT EXISTS open_challenges (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
@@ -98,7 +113,7 @@ const createTables = () => {
   `);
 
   // Audit log table
-  db.exec(`
+  db.run(`
     CREATE TABLE IF NOT EXISTS audit_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER,
@@ -110,7 +125,7 @@ const createTables = () => {
   `);
 
   // Admin users table
-  db.exec(`
+  db.run(`
     CREATE TABLE IF NOT EXISTS admin_users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER UNIQUE NOT NULL,
@@ -120,7 +135,76 @@ const createTables = () => {
     )
   `);
 
-  console.log('Database tables created successfully');
+  saveDatabase();
 };
 
-module.exports = { db, createTables };
+// Save database to file
+const saveDatabase = () => {
+  if (db) {
+    const data = db.export();
+    const buffer = Buffer.from(data);
+    fs.writeFileSync(DB_PATH, buffer);
+  }
+};
+
+// Helper functions (compatibility wrapper)
+const prepare = (sql) => ({
+  get: (...params) => {
+    const stmt = db.prepare(sql);
+    stmt.bind(params);
+    if (stmt.step()) {
+      const row = stmt.getAsObject();
+      stmt.free();
+      return row;
+    }
+    stmt.free();
+    return undefined;
+  },
+  all: (...params) => {
+    const stmt = db.prepare(sql);
+    stmt.bind(params);
+    const results = [];
+    while (stmt.step()) {
+      results.push(stmt.getAsObject());
+    }
+    stmt.free();
+    return results;
+  },
+  run: (...params) => {
+    db.run(sql, params);
+    saveDatabase();
+    return { lastInsertRowid: db.exec("SELECT last_insert_rowid()")[0]?.values[0]?.[0] };
+  }
+});
+
+// Transaction helper
+const transaction = (callback) => {
+  db.run("BEGIN TRANSACTION");
+  try {
+    const result = callback();
+    db.run("COMMIT");
+    saveDatabase();
+    return result;
+  } catch (error) {
+    db.run("ROLLBACK");
+    throw error;
+  }
+};
+
+module.exports = { 
+  db: {
+    prepare,
+    run: (sql, params) => {
+      db.run(sql, params || []);
+      saveDatabase();
+    },
+    exec: (sql) => {
+      db.run(sql);
+      saveDatabase();
+    },
+    transaction
+  },
+  initDatabase,
+  createTables,
+  saveDatabase
+};
